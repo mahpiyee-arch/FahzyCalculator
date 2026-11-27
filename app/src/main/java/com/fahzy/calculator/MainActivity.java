@@ -1,214 +1,377 @@
 package com.fahzy.calculator;
 
-import android.app.Activity;
-import android.os.Bundle;
+import android.app.*;
+import android.os.*;
+import android.content.*;
+import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.view.Gravity;
-import android.view.View;
+import android.view.*;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import java.io.*;
+import java.security.*;
+import java.security.spec.*;
+import java.util.*;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
 
-    LinearLayout root, buttons;
-    TextView expression, result;
-    String input = "";
+    LinearLayout root;
+    EditText pinInput;
+    TextView status;
+    byte[] masterKey;
+    final int BG = 0xFF101018;
+    final int PURPLE = 0xFF8B5CF6;
+    final int PICK = 1, EXPORT = 2;
+    File vaultDir;
+    File[] files;
 
-    int bg = Color.rgb(16,16,24);
-    int purple = Color.rgb(139,92,246);
-    int white = Color.WHITE;
+    android.content.SharedPreferences prefs;
 
     @Override
-    protected void onCreate(Bundle saved) {
-        super.onCreate(saved);
+    public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
 
-        getWindow().setStatusBarColor(bg);
-        getWindow().setNavigationBarColor(bg);
+        prefs = getSharedPreferences("vault", 0);
+        vaultDir = new File(getFilesDir(), "secure_vault");
+        vaultDir.mkdirs();
 
+        showPin();
+    }
+
+    void base(String title) {
         root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(22,30,22,20);
-        root.setBackgroundColor(bg);
+        root.setOrientation(1);
+        root.setPadding(24,30,24,20);
+        root.setBackgroundColor(BG);
         setContentView(root);
 
-        TextView title = new TextView(this);
-        title.setText("FAHZY CALCULATOR");
-        title.setTextColor(purple);
-        title.setTextSize(16);
-        title.setTypeface(null, Typeface.BOLD);
-        root.addView(title);
-
-        expression = new TextView(this);
-        expression.setTextColor(0xFF9999AA);
-        expression.setTextSize(25);
-        expression.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        root.addView(expression, new LinearLayout.LayoutParams(-1,0,1));
-
-        result = new TextView(this);
-        result.setText("0");
-        result.setTextColor(white);
-        result.setTextSize(48);
-        result.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        result.setTypeface(null, Typeface.BOLD);
-        root.addView(result, new LinearLayout.LayoutParams(-1,0,1));
-
-        buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.VERTICAL);
-        root.addView(buttons, new LinearLayout.LayoutParams(-1,0,4));
-
-        String[][] keys = {
-            {"AC","DEL","%","÷"},
-            {"7","8","9","×"},
-            {"4","5","6","-"},
-            {"1","2","3","+"},
-            {"00","0",".","="}
-        };
-
-        for (String[] row : keys) {
-            LinearLayout line = new LinearLayout(this);
-            line.setGravity(Gravity.CENTER);
-            buttons.addView(line, new LinearLayout.LayoutParams(-1,0,1));
-
-            for (String key : row) {
-                Button b = new Button(this);
-                b.setText(key);
-                b.setTextSize(21);
-                b.setAllCaps(false);
-                b.setTextColor(
-                    key.equals("=") ? white :
-                    isOperator(key) || key.equals("AC") ||
-                    key.equals("DEL") || key.equals("%")
-                    ? 0xFFC4B5FD : white
-                );
-
-                GradientDrawable shape = new GradientDrawable();
-                shape.setColor(
-                    key.equals("=") ? purple :
-                    isOperator(key) ? 0xFF292438 :
-                    0xFF20202B
-                );
-                shape.setCornerRadius(28);
-                b.setBackground(shape);
-
-                LinearLayout.LayoutParams lp =
-                    new LinearLayout.LayoutParams(0,-1,1);
-                lp.setMargins(5,5,5,5);
-                line.addView(b,lp);
-
-                b.setOnClickListener(v -> press(key));
-            }
-        }
+        TextView heading = new TextView(this);
+        heading.setText(title);
+        heading.setTextColor(PURPLE);
+        heading.setTextSize(23);
+        heading.setTypeface(null, Typeface.BOLD);
+        root.addView(heading);
     }
 
-    boolean isOperator(String s) {
-        return s.equals("+") || s.equals("-") ||
-               s.equals("×") || s.equals("÷");
-    }
+    void showPin() {
+        base("FAHZY VAULT");
 
-    void press(String key) {
-        if (key.equals("AC")) {
-            input = "";
-        } else if (key.equals("DEL")) {
-            if (!input.isEmpty())
-                input = input.substring(0,input.length()-1);
-        } else if (key.equals("=")) {
-            try {
-                double value = new Parser(input).parse();
-                input = format(value);
-            } catch (Exception e) {
-                result.setText("Error");
-                expression.setText(input);
+        boolean initialized = prefs.contains("wrapped");
+
+        TextView info = new TextView(this);
+        info.setText(initialized
+            ? "Masukkan PIN untuk membuka penyimpanan."
+            : "Buat PIN 6 digit untuk mengamankan file.");
+        info.setTextColor(Color.LTGRAY);
+        info.setTextSize(15);
+        info.setPadding(0,25,0,20);
+        root.addView(info);
+
+        pinInput = new EditText(this);
+        pinInput.setHint("PIN 6 digit");
+        pinInput.setHintTextColor(0xFF777777);
+        pinInput.setTextColor(Color.WHITE);
+        pinInput.setInputType(2);
+        pinInput.setSingleLine(true);
+        root.addView(pinInput);
+
+        Button enter = button(initialized ? "BUKA VAULT" : "BUAT VAULT");
+        enter.setOnClickListener(v -> {
+            String pin = pinInput.getText().toString();
+            if (pin.length() < 6) {
+                toast("PIN minimal 6 digit");
                 return;
             }
-        } else if (key.equals("%")) {
             try {
-                double value = new Parser(input).parse() / 100.0;
-                input = format(value);
+                if (initialized) unlock(pin);
+                else initialize(pin);
+                showVault();
             } catch (Exception e) {
-                return;
+                masterKey = null;
+                toast("PIN salah atau data Vault bermasalah");
             }
-        } else {
-            if (input.length() < 40)
-                input += key;
-        }
-
-        expression.setText(input);
-        result.setText(input.isEmpty() ? "0" : input);
+        });
     }
 
-    String format(double n) {
-        if (!Double.isFinite(n)) throw new ArithmeticException();
-        if (n == Math.floor(n) && Math.abs(n) < 1e15)
-            return String.format(Locale.US,"%.0f",n);
-        return String.format(Locale.US,"%.8f",n)
-                .replaceAll("0+$","")
-                .replaceAll("\\.$","");
+    void initialize(String pin) throws Exception {
+        byte[] salt = random(16);
+        byte[] key = derive(pin, salt);
+        masterKey = random(32);
+        byte[] nonce = random(12);
+
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE,
+            new SecretKeySpec(key,"AES"),
+            new GCMParameterSpec(128,nonce));
+
+        byte[] wrapped = c.doFinal(masterKey);
+
+        prefs.edit()
+            .putString("salt", enc(salt))
+            .putString("nonce", enc(nonce))
+            .putString("wrapped", enc(wrapped))
+            .apply();
     }
 
-    // Expression parser
-    static class Parser {
-        String s;
-        int pos = 0;
+    void unlock(String pin) throws Exception {
+        byte[] key = derive(pin, dec(prefs.getString("salt","")));
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE,
+            new SecretKeySpec(key,"AES"),
+            new GCMParameterSpec(128,
+                dec(prefs.getString("nonce",""))));
 
-        Parser(String s) {
-            this.s = s.replace("×","*").replace("÷","/");
+        masterKey = c.doFinal(
+            dec(prefs.getString("wrapped","")));
+    }
+
+    byte[] derive(String pin, byte[] salt) throws Exception {
+        PBEKeySpec spec = new PBEKeySpec(
+            pin.toCharArray(), salt, 250000, 256);
+        return SecretKeyFactory.getInstance(
+            "PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+    }
+
+    byte[] random(int n) {
+        byte[] b = new byte[n];
+        new SecureRandom().nextBytes(b);
+        return b;
+    }
+
+    String enc(byte[] b) {
+        return android.util.Base64.encodeToString(b, 2);
+    }
+
+    byte[] dec(String s) {
+        return android.util.Base64.decode(s,2);
+    }
+
+    void showVault() {
+        if (masterKey == null) {
+            showPin();
+            return;
         }
 
-        double parse() {
-            double x = expression();
-            if (pos != s.length())
-                throw new RuntimeException();
-            return x;
+        base("PRIVATE VAULT");
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("File terenkripsi • Penyimpanan lokal");
+        subtitle.setTextColor(0xFFAAAAAA);
+        subtitle.setPadding(0,10,0,20);
+        root.addView(subtitle);
+
+        Button add = button("+ IMPORT FILE");
+        add.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.setType("*/*");
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i,PICK);
+        });
+
+        Button lock = button("KUNCI VAULT");
+        lock.setOnClickListener(v -> {
+            masterKey = null;
+            showPin();
+        });
+
+        TextView label = new TextView(this);
+        label.setText("FILE TERSIMPAN");
+        label.setTextColor(PURPLE);
+        label.setPadding(0,25,0,10);
+        root.addView(label);
+
+        refreshFiles();
+    }
+
+    Button button(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF292438);
+        bg.setCornerRadius(22);
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp =
+            new LinearLayout.LayoutParams(-1,-2);
+        lp.setMargins(0,7,0,7);
+        root.addView(b,lp);
+        return b;
+    }
+
+    void refreshFiles() {
+        files = vaultDir.listFiles((d,n) -> n.endsWith(".vault"));
+        if (files == null) files = new File[0];
+
+        for (File f : files) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(10,10,10,10);
+
+            TextView name = new TextView(this);
+            name.setText("🔒 " + f.getName().substring(0,8));
+            name.setTextColor(Color.WHITE);
+            name.setTextSize(15);
+            row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+
+            Button export = new Button(this);
+            export.setText("Export");
+            row.addView(export);
+
+            Button delete = new Button(this);
+            delete.setText("Hapus");
+            row.addView(delete);
+
+            root.addView(row);
+
+            export.setOnClickListener(v -> {
+                pendingFile = f;
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.setType("*/*");
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.putExtra(Intent.EXTRA_TITLE,
+                    f.getName().replace(".vault",".bin"));
+                startActivityForResult(i,EXPORT);
+            });
+
+            delete.setOnClickListener(v -> {
+                new AlertDialog.Builder(this)
+                    .setMessage("Hapus file ini?")
+                    .setNegativeButton("Batal",null)
+                    .setPositiveButton("Hapus",(d,w) -> {
+                        f.delete();
+                        showVault();
+                    }).show();
+            });
         }
 
-        double expression() {
-            double x = term();
-            while (pos < s.length()) {
-                char c = s.charAt(pos);
-                if (c == '+') {
-                    pos++;
-                    x += term();
-                } else if (c == '-') {
-                    pos++;
-                    x -= term();
-                } else break;
+        if (files.length == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Belum ada file tersimpan.");
+            empty.setTextColor(0xFF999999);
+            root.addView(empty);
+        }
+    }
+
+    File pendingFile;
+
+    String getName(Uri uri) {
+        String name = "file.bin";
+        try (Cursor c = getContentResolver()
+                .query(uri,null,null,null,null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0) name = c.getString(i);
             }
-            return x;
-        }
+        } catch (Exception ignored) {}
+        return name.replaceAll("[^a-zA-Z0-9._-]","_");
+    }
 
-        double term() {
-            double x = factor();
-            while (pos < s.length()) {
-                char c = s.charAt(pos);
-                if (c == '*') {
-                    pos++;
-                    x *= factor();
-                } else if (c == '/') {
-                    pos++;
-                    double d = factor();
-                    if (d == 0) throw new ArithmeticException();
-                    x /= d;
-                } else break;
+    byte[] readFile(Uri uri) throws Exception {
+        InputStream in = getContentResolver().openInputStream(uri);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            if (out.size() + n > 50 * 1024 * 1024)
+                throw new Exception("File maksimal 50 MB");
+            out.write(buf,0,n);
+        }
+        in.close();
+        return out.toByteArray();
+    }
+
+    byte[] encrypt(byte[] data) throws Exception {
+        byte[] nonce = random(12);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE,
+            new SecretKeySpec(masterKey,"AES"),
+            new GCMParameterSpec(128,nonce));
+
+        byte[] encrypted = c.doFinal(data);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(nonce);
+        out.write(encrypted);
+        return out.toByteArray();
+    }
+
+    byte[] decrypt(File file) throws Exception {
+        byte[] all = new byte[(int)file.length()];
+        FileInputStream in = new FileInputStream(file);
+        int offset = 0, n;
+        while (offset < all.length &&
+            (n = in.read(all,offset,all.length-offset)) > 0)
+            offset += n;
+        in.close();
+
+        if (offset != all.length || all.length < 28)
+            throw new Exception("File rusak");
+
+        byte[] nonce = Arrays.copyOfRange(all,0,12);
+        byte[] encrypted = Arrays.copyOfRange(all,12,all.length);
+
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE,
+            new SecretKeySpec(masterKey,"AES"),
+            new GCMParameterSpec(128,nonce));
+
+        return c.doFinal(encrypted);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int resultCode, Intent data) {
+        super.onActivityResult(request,resultCode,data);
+        if (resultCode != RESULT_OK || data == null) return;
+
+        try {
+            Uri uri = data.getData();
+
+            if (request == PICK) {
+                byte[] content = readFile(uri);
+                byte[] encrypted = encrypt(content);
+
+                String id = UUID.randomUUID().toString();
+                File output = new File(vaultDir,id+".vault");
+
+                FileOutputStream out = new FileOutputStream(output);
+                out.write(encrypted);
+                out.close();
+
+                toast("File berhasil dienkripsi!");
+                showVault();
             }
-            return x;
-        }
 
-        double factor() {
-            if (pos < s.length() && s.charAt(pos) == '-') {
-                pos++;
-                return -factor();
+            if (request == EXPORT && pendingFile != null) {
+                byte[] content = decrypt(pendingFile);
+                OutputStream out =
+                    getContentResolver().openOutputStream(uri);
+                out.write(content);
+                out.close();
+                toast("File berhasil diekspor!");
             }
-
-            int start = pos;
-            while (pos < s.length() &&
-                  (Character.isDigit(s.charAt(pos)) ||
-                   s.charAt(pos) == '.')) pos++;
-
-            if (start == pos) throw new RuntimeException();
-
-            return Double.parseDouble(s.substring(start,pos));
+        } catch (Exception e) {
+            toast("Gagal: " + e.getMessage());
         }
+    }
+
+    void toast(String s) {
+        Toast.makeText(this,s,Toast.LENGTH_LONG).show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (masterKey != null)
+            Arrays.fill(masterKey,(byte)0);
+        super.onDestroy();
     }
 }
